@@ -1,0 +1,116 @@
+{
+  "realm": "payflow",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {
+        "name": "ADMIN",
+        "description": "PayFlow platform administrator"
+      },
+      {
+        "name": "MERCHANT",
+        "description": "PayFlow merchant user"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "payflow-dev-cli",
+      "name": "PayFlow local development client",
+      "description": "Public client for obtaining development tokens with synthetic accounts. Local use only.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "payflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "payflow-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "realm-roles-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin.demo",
+      "enabled": true,
+      "email": "admin.demo@payflow.local",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${PAYFLOW_DEMO_ADMIN_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ADMIN"
+      ]
+    },
+    {
+      "username": "merchant.demo",
+      "enabled": true,
+      "email": "merchant.demo@payflow.local",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Merchant",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${PAYFLOW_DEMO_MERCHANT_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MERCHANT"
+      ]
+    },
+    {
+      "username": "merchant2.demo",
+      "enabled": true,
+      "email": "merchant2.demo@payflow.local",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Merchant Two",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${PAYFLOW_DEMO_MERCHANT2_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MERCHANT"
+      ]
+    }
+  ]
+}

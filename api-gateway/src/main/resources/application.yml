@@ -1,0 +1,145 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8180/realms/payflow/protocol/openid-connect/certs}
+          issuer-uri: ${JWT_ISSUER_URI:http://localhost:8180/realms/payflow}
+          audiences: ${JWT_AUDIENCE:payflow-api}
+          authorities-claim-name: roles
+          authority-prefix: ROLE_
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # Business APIs. Each route applies a Redis token bucket per authenticated principal: the default
+            # PrincipalNameKeyResolver keys on the JWT subject and denies requests without a principal.
+            - id: merchant-service
+              uri: lb://merchant-service
+              predicates:
+                - Path=/api/v1/merchants/**,/api/v1/diagnostics/**
+              filters: &rate-limited
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH_RATE:10}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:20}
+                    redis-rate-limiter.requestedTokens: 1
+            - id: payment-service
+              uri: lb://payment-service
+              predicates:
+                - Path=/api/v1/payments/**,/api/v1/refunds/**
+              filters: *rate-limited
+            - id: ledger-service
+              uri: lb://ledger-service
+              predicates:
+                - Path=/api/v1/ledger/**
+              filters: *rate-limited
+            - id: webhook-service
+              uri: lb://webhook-service
+              predicates:
+                - Path=/api/v1/webhooks/**
+              filters: *rate-limited
+            # OpenAPI documents (local development; the gateway is bound to 127.0.0.1).
+            # Internal endpoints (/internal/**) are never routed.
+            - id: merchant-service-api-docs
+              uri: lb://merchant-service
+              predicates:
+                - Path=/api-docs/merchant-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: payment-service-api-docs
+              uri: lb://payment-service
+              predicates:
+                - Path=/api-docs/payment-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: ledger-service-api-docs
+              uri: lb://ledger-service
+              predicates:
+                - Path=/api-docs/ledger-service
+              filters:
+                - SetPath=/v3/api-docs
+            - id: webhook-service-api-docs
+              uri: lb://webhook-service
+              predicates:
+                - Path=/api-docs/webhook-service
+              filters:
+                - SetPath=/v3/api-docs
+
+# Swagger UI at /swagger-ui.html lists the business services' documents (routes above). The gateway's own
+# /v3/api-docs is generated but not exposed (denied by SecurityConfig); only /v3/api-docs/swagger-config is public.
+springdoc:
+  swagger-ui:
+    urls-primary-name: payment-service
+    urls:
+      - name: payment-service
+        url: /api-docs/payment-service
+      - name: merchant-service
+        url: /api-docs/merchant-service
+      - name: ledger-service
+        url: /api-docs/ledger-service
+      - name: webhook-service
+        url: /api-docs/webhook-service
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+    registry-fetch-interval-seconds: 10
+  instance:
+    prefer-ip-address: true
+
+management:
+  # The gateway is the only published application port, so actuator runs on a separate port that is reachable
+  # only on the Compose network (Prometheus, container health check). Liveness/readiness stay available on the
+  # main port as /livez and /readyz.
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9080}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+        add-additional-paths: true
+  metrics:
+    distribution:
+      # Histogram buckets for latency quantiles (p95) in Grafana. The uri tag is the route template, not the raw path.
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    enable:
+      # Pollers (outbox publisher, webhook dispatcher) would create a root trace every few hundred milliseconds.
+      "[tasks.scheduled.execution]": false
+      # Spring Security's internal filter-chain spans add little to a service-to-service trace; without them the
+      # traces show the hops (HTTP, Feign, Kafka, outbox) directly.
+      "[spring.security]": false
+  tracing:
+    sampling:
+      # Local development: keep every trace. Lower it (e.g. 0.1) anywhere with real traffic.
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # The OTLP endpoint is only set in Compose (MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT).
+  otlp:
+    metrics:
+      export:
+        # The OpenTelemetry starter brings an OTLP meter registry; metrics are scraped by Prometheus instead.
+        enabled: false
+  logging:
+    export:
+      otlp:
+        # Logs stay on stdout (structured JSON in Compose); no log shipping.
+        enabled: false

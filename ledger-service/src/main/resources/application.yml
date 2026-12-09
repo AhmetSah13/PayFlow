@@ -1,0 +1,143 @@
+server:
+  port: ${SERVER_PORT:8083}
+  shutdown: graceful
+
+spring:
+  application:
+    name: ledger-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/ledger_db
+    username: ${DB_USERNAME:ledger_user}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 5
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Micrometer observations: producer and consumer spans, with the W3C trace context carried in record headers.
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    consumer:
+      group-id: ledger-service
+      # A new consumer group must not skip events published before it first started.
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Bound how long the outbox publisher waits while the broker is unavailable.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Keys are fetched over the internal network; the issuer claim must still match the public issuer.
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8180/realms/payflow/protocol/openid-connect/certs}
+          issuer-uri: ${JWT_ISSUER_URI:http://localhost:8180/realms/payflow}
+          audiences: ${JWT_AUDIENCE:payflow-api}
+          authorities-claim-name: roles
+          authority-prefix: ROLE_
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus is permitted without a token in SecurityConfig: service ports are reachable only on the
+        # Compose network (never published, never routed by the gateway).
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    distribution:
+      # Histogram buckets for latency quantiles (p95) in Grafana. The uri tag is the route template, not the raw path.
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    enable:
+      # Pollers (outbox publisher, webhook dispatcher) would create a root trace every few hundred milliseconds.
+      "[tasks.scheduled.execution]": false
+      # Spring Security's internal filter-chain spans add little to a service-to-service trace; without them the
+      # traces show the hops (HTTP, Feign, Kafka, outbox) directly.
+      "[spring.security]": false
+  tracing:
+    sampling:
+      # Local development: keep every trace. Lower it (e.g. 0.1) anywhere with real traffic.
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # The OTLP endpoint is only set in Compose (MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT).
+  otlp:
+    metrics:
+      export:
+        # The OpenTelemetry starter brings an OTLP meter registry; metrics are scraped by Prometheus instead.
+        enabled: false
+  logging:
+    export:
+      otlp:
+        # Logs stay on stdout (structured JSON in Compose); no log shipping.
+        enabled: false
+
+# --- Merchant Service client (OpenFeign + LoadBalancer + Resilience4j) ---
+spring.cloud.openfeign.client.config.merchant-service:
+  connect-timeout: ${MERCHANT_CLIENT_CONNECT_TIMEOUT_MS:1000}
+  read-timeout: ${MERCHANT_CLIENT_READ_TIMEOUT_MS:2000}
+
+# The HTTP timeouts above bound each call. The Resilience4j TimeLimiter is disabled for this circuit so
+# the call runs on the request thread and there is a single, explicit source of timeouts.
+spring.cloud.circuitbreaker.resilience4j.disable-time-limiter-map.merchant-service: true
+
+resilience4j.circuitbreaker.instances.merchant-service:
+  sliding-window-type: COUNT_BASED
+  sliding-window-size: 10
+  minimum-number-of-calls: 5
+  failure-rate-threshold: 50
+  wait-duration-in-open-state: ${MERCHANT_CIRCUIT_OPEN_DURATION:10s}
+  permitted-number-of-calls-in-half-open-state: 2
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+
+payflow:
+  ledger:
+    # Simulated platform fee (2%), rounded HALF_UP to 2 decimals.
+    platform-fee-rate: ${PLATFORM_FEE_RATE:0.02}
+  outbox:
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:500}
+    batch-size: 50
+    send-timeout: 10s
+  kafka:
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+    retry:
+      initial-interval: ${KAFKA_RETRY_INITIAL_INTERVAL:1s}
+      multiplier: 2.0
+      max-interval: ${KAFKA_RETRY_MAX_INTERVAL:10s}
+      # Retries after the first failed attempt; then the record goes to the dead letter topic.
+      max-attempts: ${KAFKA_RETRY_MAX_ATTEMPTS:5}
+    dead-letter:
+      send-timeout: 10s
